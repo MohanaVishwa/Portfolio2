@@ -1,10 +1,17 @@
 (() => {
   'use strict';
 
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!prefersReducedMotion) {
+    document.documentElement.classList.add('js-enhanced');
+  }
+
   /* ========================================================================
-     1. Sticky Header Scroll State & Active Nav Highlighting
+     1. Sticky Header, Scroll Progress Bar & Ambient Parallax
      ======================================================================== */
   const header = document.getElementById('site-header');
+  const progressBar = document.getElementById('scroll-progress-bar');
+  const parallaxOrbs = Array.from(document.querySelectorAll('[data-parallax]'));
   const navLinks = Array.from(document.querySelectorAll('.nav-link'));
   const observedSections = navLinks
     .map((link) => {
@@ -13,13 +20,39 @@
     })
     .filter(Boolean);
 
-  const updateHeaderOnScroll = () => {
-    if (!header) return;
-    header.classList.toggle('is-scrolled', window.scrollY > 12);
+  let scrollTicking = false;
+  const updateScrollEffects = () => {
+    const y = window.scrollY;
+    if (header) {
+      header.classList.toggle('is-scrolled', y > 12);
+    }
+
+    if (progressBar) {
+      const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+      const pct = docHeight > 0 ? Math.min(100, Math.max(0, (y / docHeight) * 100)) : 0;
+      progressBar.style.width = `${pct.toFixed(2)}%`;
+    }
+
+    if (!prefersReducedMotion) {
+      parallaxOrbs.forEach((orb) => {
+        const factor = Number(orb.dataset.parallax) || 0;
+        orb.style.transform = `translate3d(0, ${(y * factor).toFixed(1)}px, 0)`;
+      });
+    }
+    scrollTicking = false;
   };
 
-  window.addEventListener('scroll', updateHeaderOnScroll, { passive: true });
-  updateHeaderOnScroll();
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (!scrollTicking) {
+        window.requestAnimationFrame(updateScrollEffects);
+        scrollTicking = true;
+      }
+    },
+    { passive: true }
+  );
+  updateScrollEffects();
 
   if ('IntersectionObserver' in window && observedSections.length > 0) {
     const navObserver = new IntersectionObserver(
@@ -34,12 +67,260 @@
       },
       { rootMargin: '-35% 0px -55% 0px', threshold: 0 }
     );
-
     observedSections.forEach((sec) => navObserver.observe(sec));
   }
 
   /* ========================================================================
-     2. Mobile Navigation Drawer
+     2. Scroll Reveal Choreography for Bento Grid Tiles
+     ======================================================================== */
+  const revealItems = Array.from(document.querySelectorAll('.reveal-up'));
+  if (!prefersReducedMotion && 'IntersectionObserver' in window && revealItems.length > 0) {
+    const revealObserver = new IntersectionObserver(
+      (entries, observer) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible');
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { rootMargin: '0px 0px -8% 0px', threshold: 0.08 }
+    );
+
+    revealItems.forEach((el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < window.innerHeight * 0.95) {
+        el.classList.add('is-visible');
+      } else {
+        revealObserver.observe(el);
+      }
+    });
+  } else {
+    revealItems.forEach((el) => el.classList.add('is-visible'));
+  }
+
+  /* ========================================================================
+     3. Interactive 3D Hero Stage (3D Polyhedron Canvas + Perspective Rig)
+     ======================================================================== */
+  const stageEl = document.getElementById('hero-3d-stage');
+  const rigEl = document.getElementById('hero-3d-rig');
+  const coordEl = stageEl ? stageEl.querySelector('.stage-coord-tl') : null;
+  const canvas3d = document.getElementById('hero-3d-canvas');
+
+  let targetTiltX = 3;
+  let targetTiltY = -5;
+  let pointerSpinX = 0;
+  let pointerSpinY = 0;
+
+  if (stageEl && rigEl && !prefersReducedMotion) {
+    stageEl.addEventListener('pointermove', (event) => {
+      const rect = stageEl.getBoundingClientRect();
+      const nx = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
+      const ny = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
+
+      targetTiltX = -ny * 7;
+      targetTiltY = nx * 8;
+      pointerSpinY = nx * 0.7;
+      pointerSpinX = ny * 0.5;
+
+      rigEl.style.setProperty('--rx', `${targetTiltX.toFixed(2)}deg`);
+      rigEl.style.setProperty('--ry', `${targetTiltY.toFixed(2)}deg`);
+
+      if (coordEl) {
+        coordEl.textContent = `X: ${nx.toFixed(2)} / Y: ${ny.toFixed(2)}`;
+      }
+    });
+
+    stageEl.addEventListener('pointerleave', () => {
+      rigEl.style.setProperty('--rx', '3deg');
+      rigEl.style.setProperty('--ry', '-5deg');
+      pointerSpinX = 0;
+      pointerSpinY = 0;
+      if (coordEl) {
+        coordEl.textContent = 'X: 0.00 / Y: 0.00';
+      }
+    });
+  }
+
+  if (canvas3d) {
+    const ctx = canvas3d.getContext('2d');
+    if (ctx) {
+      const size = 440;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas3d.width = size * dpr;
+      canvas3d.height = size * dpr;
+      ctx.scale(dpr, dpr);
+
+      // 3D Octahedron + Inner Cube Vertices (Strict Palette Colors)
+      const phi = (1 + Math.sqrt(5)) / 2;
+      const rawVerts = [
+        [-1, phi, 0], [1, phi, 0], [-1, -phi, 0], [1, -phi, 0],
+        [0, -1, phi], [0, 1, phi], [0, -1, -phi], [0, 1, -phi],
+        [phi, 0, -1], [phi, 0, 1], [-phi, 0, -1], [-phi, 0, 1],
+      ].map(([x, y, z]) => {
+        const len = Math.hypot(x, y, z);
+        return [x / len, y / len, z / len];
+      });
+
+      const faces = [
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+      ];
+
+      let angleX = 0.45;
+      let angleY = 0.65;
+
+      const project = ([x, y, z]) => {
+        const cosY = Math.cos(angleY);
+        const sinY = Math.sin(angleY);
+        const cosX = Math.cos(angleX);
+        const sinX = Math.sin(angleX);
+
+        const x1 = x * cosY - z * sinY;
+        const z1 = x * sinY + z * cosY;
+        const y2 = y * cosX - z1 * sinX;
+        const z2 = y * sinX + z1 * cosX;
+
+        const fov = 3.2;
+        const scale = (fov / (fov - z2)) * 98;
+        return {
+          x: size / 2 + x1 * scale,
+          y: size / 2 - 42 + y2 * scale,
+          z: z2,
+        };
+      };
+
+      const draw3DScene = () => {
+        ctx.clearRect(0, 0, size, size);
+
+        // Subtle orbital ring behind the polyhedron
+        ctx.save();
+        ctx.translate(size / 2, size / 2 - 42);
+        ctx.rotate(angleY * 0.25);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 148, 48, 0.28, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(41, 37, 51, 0.24)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 6]);
+        ctx.stroke();
+        ctx.restore();
+
+        const projected = rawVerts.map(project);
+        const sortedFaces = faces
+          .map((face, index) => {
+            const pts = face.map((i) => projected[i]);
+            const avgZ = (pts[0].z + pts[1].z + pts[2].z) / 3;
+            return { pts, avgZ, index };
+          })
+          .sort((a, b) => a.avgZ - b.avgZ);
+
+        sortedFaces.forEach(({ pts, avgZ, index }) => {
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          ctx.lineTo(pts[1].x, pts[1].y);
+          ctx.lineTo(pts[2].x, pts[2].y);
+          ctx.closePath();
+
+          if (avgZ > 0) {
+            ctx.fillStyle = index % 4 === 0
+              ? 'rgba(249, 233, 168, 0.78)'
+              : index % 2 === 0
+                ? 'rgba(232, 223, 255, 0.75)'
+                : 'rgba(255, 255, 255, 0.78)';
+            ctx.fill();
+            ctx.strokeStyle = '#292533';
+            ctx.lineWidth = 1.25;
+          } else {
+            ctx.fillStyle = 'rgba(232, 223, 255, 0.22)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(41, 37, 51, 0.24)';
+            ctx.lineWidth = 0.85;
+          }
+          ctx.stroke();
+        });
+
+        // Accent vertex nodes
+        projected.forEach((p) => {
+          if (p.z > 0.25) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
+            ctx.fillStyle = '#F9E9A8';
+            ctx.fill();
+            ctx.strokeStyle = '#292533';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        });
+      };
+
+      draw3DScene();
+
+      if (!prefersReducedMotion) {
+        let lastTime = performance.now();
+        const animate3D = (now) => {
+          const dt = Math.min(0.05, (now - lastTime) / 1000);
+          lastTime = now;
+          angleY += dt * (0.45 + pointerSpinY);
+          angleX += dt * (0.22 + pointerSpinX);
+          draw3DScene();
+          window.requestAnimationFrame(animate3D);
+        };
+        window.requestAnimationFrame(animate3D);
+      }
+    }
+  }
+
+  /* ========================================================================
+     4. Glass Bento Specular Sheen & Magnetic Button Micro-Interactions
+     ======================================================================== */
+  if (!prefersReducedMotion) {
+    const bentoCards = Array.from(document.querySelectorAll('.bento-card'));
+    bentoCards.forEach((card) => {
+      card.addEventListener('pointermove', (event) => {
+        const rect = card.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        card.style.setProperty('--mx', `${x.toFixed(1)}px`);
+        card.style.setProperty('--my', `${y.toFixed(1)}px`);
+      });
+    });
+
+    const magneticBtns = Array.from(document.querySelectorAll('.magnetic-btn'));
+    magneticBtns.forEach((btn) => {
+      btn.addEventListener('pointermove', (event) => {
+        const rect = btn.getBoundingClientRect();
+        const dx = (event.clientX - (rect.left + rect.width / 2)) * 0.12;
+        const dy = (event.clientY - (rect.top + rect.height / 2)) * 0.16;
+        btn.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+      });
+      btn.addEventListener('pointerleave', () => {
+        btn.style.transform = '';
+      });
+    });
+  }
+
+  /* ========================================================================
+     5. Kinetic Typography Ribbon Pause/Resume Control
+     ======================================================================== */
+  const ribbonEl = document.querySelector('.kinetic-ribbon');
+  const ribbonToggle = document.getElementById('ribbon-toggle');
+
+  if (ribbonEl && ribbonToggle) {
+    ribbonToggle.addEventListener('click', () => {
+      const paused = ribbonEl.classList.toggle('is-paused');
+      ribbonToggle.textContent = paused ? 'Play' : 'Pause';
+      ribbonToggle.setAttribute('aria-pressed', String(paused));
+      ribbonToggle.setAttribute(
+        'aria-label',
+        paused ? 'Resume kinetic typography ticker' : 'Pause kinetic typography ticker'
+      );
+    });
+  }
+
+  /* ========================================================================
+     6. Mobile Navigation Drawer
      ======================================================================== */
   const menuToggle = document.getElementById('menu-toggle');
   const mobileDrawer = document.getElementById('mobile-drawer');
@@ -71,7 +352,7 @@
   }
 
   /* ========================================================================
-     3. Hero Interactive Specimen Tabs & Geometry Nodes
+     7. Hero Interactive Specimen Tabs & Geometry Nodes
      ======================================================================== */
   const specimenTabs = Array.from(document.querySelectorAll('.specimen-tab'));
   const specimenPanels = {
@@ -117,7 +398,22 @@
   });
 
   /* ========================================================================
-     4. Project 01 — Hostel Management Dashboard Preview
+     8. Interactive Skill Token Context Callout
+     ======================================================================== */
+  const skillTokens = Array.from(document.querySelectorAll('.skill-token'));
+  const skillContextText = document.getElementById('skill-context-text');
+
+  skillTokens.forEach((token) => {
+    token.addEventListener('click', () => {
+      skillTokens.forEach((t) => t.classList.toggle('is-active', t === token));
+      if (skillContextText && token.dataset.skillContext) {
+        skillContextText.textContent = `${token.textContent.trim()} — ${token.dataset.skillContext}`;
+      }
+    });
+  });
+
+  /* ========================================================================
+     9. Project 01 — Hostel Management Dashboard Preview
      ======================================================================== */
   const hostelNavBtns = Array.from(document.querySelectorAll('.hostel-nav-btn'));
   const hostelPanelTitle = document.getElementById('hostel-panel-title');
@@ -149,7 +445,7 @@
   });
 
   /* ========================================================================
-     5. Project 02 — Weather Application GUI & JSON Preview
+     10. Project 02 — Weather Application GUI & JSON Preview
      ======================================================================== */
   const weatherData = {
     dindigul: {
@@ -232,7 +528,7 @@
   });
 
   /* ========================================================================
-     6. Project 03 — Responsive Portfolio Preview Toggle
+     11. Project 03 — Responsive Portfolio Preview Toggle
      ======================================================================== */
   const viewportBtns = Array.from(document.querySelectorAll('[data-viewport]'));
   const wireframeEl = document.getElementById('portfolio-wireframe');
@@ -249,7 +545,7 @@
   });
 
   /* ========================================================================
-     7. Copy Email Interaction
+     12. Copy Email Interaction
      ======================================================================== */
   const copyBtn = document.getElementById('copy-email-btn');
   const copyLabel = document.getElementById('copy-email-label');
